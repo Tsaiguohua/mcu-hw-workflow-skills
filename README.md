@@ -1,44 +1,36 @@
-# MCU 1~4 层板硬件 AI 开发工作流（Skills）
+# MCU 1~4 层板硬件 AI 开发工作流（V2.0 全 AI 零外包闭环版）
 
-面向 **STM32F103 / STM32F407 及国产单片机（GD32 / CH32 / CW32 等）** 的 **1~4 层板硬件设计 Agent Skills**，结合 **嘉立创 EDA 专业版（JLCEDA Pro / EasyEDA Pro）** 与 **立创基础库 / 4 层免费打样工艺**，通过 **5 道强制门禁** 规范 AI 辅助完成从方案架构、器件选型、原理图绘制、网表核对、PCB 规则审查到投板发布的全流程。
+专为 **懂软件与需求、但不擅长硬件细节与手工拉线** 的嵌入式开发者打造：面向 **STM32F103 / STM32F407 及国产单片机（GD32 / CH32 / CW32 等）** 的 **1~4 层板**，结合 **嘉立创 EDA 专业版（JLCEDA Pro / EasyEDA Pro）**、**FreeRouting 自动布线**、**立创基础库 & 4 层免费打样工艺** 与 **零依赖 Python 确定性校验脚本**，实现从需求到可下单 Gerber 的 **全 AI 闭环**。
 
-> **双入口定位**：同时支持 **「核心板 + 外挂模块合板集成」**（软件已调通 → 集成整板）与 **「从零整板正向设计」**，适用于 **Codex / Antigravity / Claude Code** 等兼容 Agent Skills 标准的 AI 工具。
+> **双入口 & 双端共用**：同时支持 **「核心板 + 外挂模块合板集成」**（软件已调通 → 集成整板）与 **「从零整板正向设计」**；兼容 **Codex / Antigravity / Claude Code**。
 
 ---
 
-## 为什么做这套工作流？
+## 核心设计理念：用“软件单测思维”兜底硬件
 
-只给 AI 接上嘉立创 API/CLI（"手和眼"）是不够的。没有工程约束时，AI 很容易出现**凭记忆编造立创料号、画完原理图忘绑 PCB 封装、忽略 F407 `VCAP` 电容、Type-C `CC1/CC2` 并联共用下拉电阻、合板时多个模块电源 LDO/I2C 上拉冲突**等典型低级硬件事故。
+只给 AI 接上嘉立创 API/CLI（"手和眼"）是不够的。不懂硬件的人靠肉眼审电路极易翻车；V2.0 把业内高星硬件工作流的精华落地成了 4 层防护：
 
-本仓库采用**上下两层解耦架构**：
-
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ 上层：本仓库硬件工程规范 Skills（“大脑 + 5 道工程门禁”）             │
-│  hw-mcu-workflow → hw-sourcing-and-schematic → hw-4layer-pcb-rules   │
-│                  → pcb-revision-release                              │
-│  （按需联动嵌入式软件/手册技能：mcu-datasheet-extractor 等）          │
-└──────────────────────────────────┬───────────────────────────────────┘
-                                   ▼ 调用
-┌──────────────────────────────────────────────────────────────────────┐
-│ 下层：嘉立创官方执行技能（独立安装，不混入本仓库源码）                 │
-│  easyeda/easyeda-cli-skill（控制本地嘉立创 EDA 专业版客户端）         │
-└──────────────────────────────────┬───────────────────────────────────┘
-                                   ▼ 驱动
-                     嘉立创 EDA 专业版（v4.1.118+）
-```
+1. **4 层整层铺地降维**：优先采用嘉立创 4 层板（`Top 信号 / In1 整层 GND / In2 电源 / Bottom 信号`），用完整地平面解决 2 层板回流绕死结的难题，大幅提升自动布线成功率与抗干扰能力。
+2. **结构化强制账本**：Gate 1~4 强制产出 `pinout-lock.csv`、`sourcing-lock.csv`、`layout-review.md`，不准 AI 一句“已检查没问题”糊弄过关。
+3. **确定性 Python 脚本硬验错（Harness）**：
+   - `check_bom.py`：自动抓出重复位号、缺封装、缺/假立创 `Cxxxxx` 号、电容耐压不足 1.5 倍余量、6.3V 电容误用 5V 轨、同参数阻容混用多个料号白交贴片费；
+   - `diff_netlist.py`：自动拿你的固件引脚表 `pinout-lock.csv` 与嘉立创导出网表逐脚比对，0 容忍揪出漏接、错接、多接。
+4. **AI 功能岛自动布局 + 算法自动布线 + 截屏看图复核**：
+   - AI 负责按量化几何规则做「功能岛」布局与铺地；
+   - 复杂绕线交给专业无碰撞引擎 **FreeRouting（DSN/SES）** 或嘉立创内置多规则自动布线，避免大模型盲猜走线坐标；
+   - 跑通 DRC=0、飞线=0 后，通过 `easyeda-cli` 截取 2D/3D 图做多模态视觉检查，再输出小白也能照着点选的《嘉立创下单参数确认单》。
 
 ---
 
 ## 5 道强制门禁总览
 
-| 门禁 | 阶段 | 核心负责 Skill | 强制放行标准（Gate Criteria） |
+| 门禁 | 阶段 | 核心 Skill / 脚本 | 强制放行标准（Gate Criteria） |
 | :--- | :--- | :--- | :--- |
-| **Gate 1** | 架构、电源树与引脚表冻结 | `hw-mcu-workflow` | 区分合板/整板模式；供电域与电流余量清晰、无引脚复用冲突、合板模式 100% 兼容已有固件、工程师确认冻结 |
-| **Gate 2** | 选型、降额与子电路复核 | `hw-sourcing-and-schematic` | 优先立创基础库优选料；**严禁编造 `Cxxxxx` 编号**；无缺失封装占位件；电容耐压/电源电流/电阻功率降额达标 |
-| **Gate 3** | 嘉立创原理图与网表核对 | `hw-sourcing-and-schematic` + `easyeda-cli` | 按功能分页、统一网络名、100% 绑定真实立创封装；ERC 致命错误 = 0；导出网表与 Gate 1 引脚表逐脚 100% 一致 |
-| **Gate 4** | 2~4 层 PCB 规则与布局审查 | `hw-4layer-pcb-rules` + `easyeda-cli` | 满足嘉立创安全工艺规则；退耦/晶振/DC-DC/ESD 关键回路审查通过；复杂走线由工程师精修后实现 DRC = 0、飞线 = 0 |
-| **Gate 5** | 投板打样 / SMT 发布门禁 | `pcb-revision-release` + `easyeda-cli` | 原理图-PCB 同步、100% 封装与料号/DNP 标记核对、丝印版本号与极性完整、Gerber/BOM/CPL 一致归档 |
+| **Gate 1** | 架构、电源树与引脚表冻结 | `hw-mcu-workflow` | 区分合板/整板模式；产出电源树、冻结引脚表 `pinout-lock.csv`、合板去重清单与《白话确认单》；工程师确认冻结 |
+| **Gate 2** | 量化选型、降额与 BOM 脚本验收 | `hw-sourcing-and-schematic`<br>`scripts/check_bom.py` | 优先立创基础库；**严禁编造 `Cxxxxx`**；产出 `sourcing-lock.csv` 且 **`check_bom.py` 退出码 = `0`** |
+| **Gate 3** | 嘉立创原理图、网表比对与交叉审图 | `hw-sourcing-and-schematic`<br>`scripts/diff_netlist.py` + `easyeda-cli` | 分页绘制、100% 绑定真实封装；ERC = `0`；**`diff_netlist.py` 退出码 = `0`**（100% 匹配）；建议执行**双模型交叉审图（Codex ↔ Antigravity）** |
+| **Gate 4** | 4 层铺地、自动布局布线与视觉验收 | `hw-4layer-pcb-rules` + `easyeda-cli`<br>(+ FreeRouting DSN/SES) | 4 层整层 GND；功能岛自动布局 + 算法自动布线；循环修复至 **DRC = `0`、飞线 = `0`**；截屏 2D/3D 视觉复核并落盘 `layout-review.md` |
+| **Gate 5** | 投板打样 / SMT 发布放行 | `pcb-revision-release` + `easyeda-cli` | 原理图-PCB 同步、重跑 `check_bom.py`、丝印版本号与极性齐全、导出制造四件套 + **《嘉立创下单参数确认单》** |
 
 ---
 
@@ -48,23 +40,28 @@
 mcu-hw-workflow-skills/
 ├── README.md
 ├── LICENSE (MIT)
-├── install.ps1                         # Windows 一键安装脚本
-├── install.sh                          # macOS / Linux / Git Bash 一键安装脚本
+├── install.ps1                                  # Windows 一键安装脚本
+├── install.sh                                   # macOS / Linux / Git Bash 一键安装脚本
 └── skills/
-    ├── hw-mcu-workflow/                # 总控编排 + 双入口门禁
+    ├── hw-mcu-workflow/                         # 总控编排 + 双入口门禁 + 白话确认单 + 双模型交叉审图 SOP
     │   ├── SKILL.md
     │   └── references/
     │       └── module-integration-checklist.md  # 核心板+模块合板去重核查表（防倒灌/合并LDO/合并I2C上拉等）
-    ├── hw-sourcing-and-schematic/      # Gate 2 & Gate 3：选型、标准子电路、原理图与网表校验
+    ├── hw-sourcing-and-schematic/               # Gate 2 & Gate 3：选型细则、子电路、原理图与脚本验错
+    │   ├── SKILL.md
+    │   ├── references/
+    │   │   ├── preferred-parts-jlc.md           # 已核实的嘉立创常用基础库料号 + 工业基准型号清单
+    │   │   ├── selection-design-rules.md        # LDO vs Buck 阈值、3.3V 直驱 MOS、电感/偏压与 SMT 省钱约束
+    │   │   └── standard-subcircuits.md          # 基于 ST AN2586/AN4488 等官方手册的标准子电路规范
+    │   └── scripts/
+    │       ├── check_bom.py                     # 零依赖 BOM 校验脚本（位号/封装/C号/耐压降额/SMT换料警告）
+    │       └── diff_netlist.py                  # 零依赖网表逐脚比对脚本（CSV/JSON/文本网表 vs pinout-lock.csv）
+    ├── hw-4layer-pcb-rules/                     # Gate 4：4 层整层铺地 + 自动布局布线闭环 + 量化布线规则
     │   ├── SKILL.md
     │   └── references/
-    │       ├── preferred-parts-jlc.md           # 已核实的嘉立创常用基础库料号 + 工业基准型号清单
-    │       └── standard-subcircuits.md          # 基于 ST AN2586/AN4488 等官方手册的标准子电路规范
-    ├── hw-4layer-pcb-rules/            # Gate 4：嘉立创 2~4 层工艺、叠层与关键回路审查
-    │   ├── SKILL.md
-    │   └── references/
-    │       └── jlc-2-4layer-rules.md            # 免费打样约束、JLC04161H-7628/3313 叠层与安全 DRC 参数
-    └── pcb-revision-release/           # Gate 5：投板/SMT 前放行检查与生产文件包归档
+    │       ├── jlc-2-4layer-rules.md            # 免费打样约束、JLC04161H-7628/3313 叠层与安全 DRC 参数
+    │       └── routing-guidelines.md            # 功能岛几何红线、过孔载流并联数表、USB/SPI/CAN/485/ADC 规则
+    └── pcb-revision-release/                    # Gate 5：投板前终检、生产文件打包与嘉立创下单参数确认单
         └── SKILL.md
 ```
 
@@ -73,8 +70,9 @@ mcu-hw-workflow-skills/
 ## 快速安装
 
 ### 1. 前置要求
-- **嘉立创 EDA 专业版（JLCEDA Pro / EasyEDA Pro）桌面客户端**：建议使用 **`v4.1.118` 及以上版本**（支持完整 CLI 与 Source API）；
-- 支持 Agent Skills 标准的客户端：**Codex**、**Antigravity** 或 **Claude Code**。
+- **嘉立创 EDA 专业版桌面客户端**：建议 **`v4.1.118` 及以上**（支持 CLI 与 Source API；推荐在扩展市场安装 **FreeRouting** 扩展以配合全自动布线）；
+- **Python 3**（用于运行 `check_bom.py` 和 `diff_netlist.py`，零第三方库依赖）；
+- **Codex / Antigravity / Claude Code** 任意一种兼容 Agent Skills 的客户端。
 
 ### 2. Windows PowerShell 一键安装
 
@@ -87,7 +85,7 @@ cd mcu-hw-workflow-skills
 ```
 
 > **Antigravity 与 Codex 双端共用配置**：
-> 在 `~/.gemini/config/skills.json` 中挂载 `~/.codex/skills`，即可一处安装、双端同步生效：
+> 在 `~/.gemini/config/skills.json` 中挂载 `~/.codex/skills`，即可一处安装、双端共用并方便执行“双模型交叉审图”：
 > ```json
 > {
 >   "entries": [
@@ -105,40 +103,47 @@ git clone https://github.com/Tsaiguohua/mcu-hw-workflow-skills.git
 cd mcu-hw-workflow-skills
 chmod +x install.sh
 
-# 可选 --target: codex（默认） | claude | agents，或 --dir 指定自定义目录
 ./install.sh --target codex --with-easyeda-cli
+```
+
+---
+
+## 独立校验脚本用法（Harness）
+
+```bash
+# 1. Gate 2 / Gate 5：校验 sourcing-lock.csv（支持 --json 输出）
+python skills/hw-sourcing-and-schematic/scripts/check_bom.py path/to/sourcing-lock.csv
+
+# 2. Gate 3：逐脚比对冻结引脚表与导出网表（支持 .csv / .json / .net / .txt）
+python skills/hw-sourcing-and-schematic/scripts/diff_netlist.py \
+  --expected path/to/pinout-lock.csv \
+  --actual path/to/exported_netlist.csv
 ```
 
 ---
 
 ## 实战用法示例
 
-### 场景 A：核心板 + 外挂模块合板（软件已调通 → 集成整板）
-> “调用 `hw-mcu-workflow`，我手头有一套调通的 STM32F407ZGT6 核心板固件（目录在 `./firmware`），外挂了 OLED、RS485 和电机驱动模块。请先按模式 A 走 Gate 1 和 Gate 2：提取固件引脚配置，列出合板去重清单、电源树和立创优选 BOM，让我确认后再画原理图。”
+### 场景 A：核心板 + 外挂模块合板（软件已调通 → 全 AI 集成打板）
+> “调用 `hw-mcu-workflow`，我手头有一套调通的 STM32F407ZGT6 核心板固件（目录在 `./firmware`），外挂了 OLED、RS485 和电机驱动模块。我不懂硬件和布线，请按模式 A 全 AI 闭环推进，先走到 Gate 1 给出合板去重清单和《白话红线自检单》让我确认。”
 
-### 场景 B：从零整板正向设计（4 层板控制板）
-> “调用 `hw-mcu-workflow`，用模式 B 设计一块 4 层 STM32F103C8T6 传感器采集板：Type-C 5V 供电、CH340C 串口、SWD 接口、1 路 CAN（SN65HVD230）、2 个按键和状态灯。请严格按 Gate 1 → Gate 2 → Gate 3 分阶段推进，每个门禁停下来让我核对。”
-
-### 场景 C：投板前最终检查
-> “调用 `pcb-revision-release`，按 Gate 5 帮我检查当前嘉立创 EDA 工程是否具备投板打样条件，核对 DRC、封装绑定、丝印极性与版本号，并检查 Gerber / BOM / CPL 导出一致性。”
+### 场景 B：从零整板设计（4 层免费板全自动闭环）
+> “调用 `hw-mcu-workflow`，用模式 B 设计一块 4 层 STM32F103C8T6 采集板：Type-C 5V 供电、CH340C 串口、SWD 接口、1 路 CAN（SN65HVD230）、2 个按键和状态灯。严格按 Gate 1 ~ Gate 5 推进，每个门禁跑通校验脚本后用白话跟我汇报。”
 
 ---
 
 ## 人机分工与重要免责声明
 
-1. **AI 做初稿与把关，工程师做决策与复核**：
-   - 本工作流能够帮你堵住绝大部分原理图低级错误、封装遗漏、合板电源/上拉冲突与工艺参数误设；
-   - **但复杂关键 PCB 走线（如高速差分、晶振包地、DC-DC 功率回路铺铜）仍建议由工程师人工精修**；
-   - **投板或 SMT 下单前，请务必人工核实立创商城实时库存、最新 `Cxxxxx` 料号与 3D 机械干涉**。
-2. **物料号边界**：`preferred-parts-jlc.md` 中带 `Cxxxxx` 的条目为常见基础/高现货基准料，其余推荐型号均要求 AI 在立创库实时检索确认后再写入 BOM，禁止盲信或编造料号。
+1. **全 AI 闭环的能力边界**：通过 4 层整层铺地 + FreeRouting 自动布线 + 脚本硬校验 + 3D 截屏复核，本工作流能够覆盖绝大多数常规 1~4 层单片机控制与模组合板项目；但对于**超高速数字接口（如 DDR/以太网百兆千兆高密）、射频天线调谐、大功率强电安规**，仍需专业硬件审查。
+2. **最终下单由人把关**：投板或 SMT 下单前，请务必在嘉立创下单助手中查看「Gerber 预览 / 3D 视图」并确认实时库存与价格后再付款。
 
 ---
 
 ## 配套项目与致谢
 
-- **软件侧嵌入式工作流（推荐搭配使用）**：[Tsaiguohua/mcu-ai-workflow-skills](https://github.com/Tsaiguohua/mcu-ai-workflow-skills)（涵盖 `mcu-datasheet-extractor`、`schematic-interface-analyzer`、`product-requirement-organizer`、`firmware-dev-executor` 等，与本仓库 Gate 1 深度联动）。
-- **嘉立创官方客户端驱动 Skill**：[easyeda/easyeda-cli-skill](https://github.com/easyeda/easyeda-cli-skill)（本仓库仅通过安装脚本引导从官方仓库拉取，不包含其源码）。
-- 硬件标准子电路参考了 ST 官方应用笔记 **AN2586**（STM32F10xxx hardware development）、**AN4488**（STM32F4xxxx hardware development）及各芯片官方数据手册。
+- **软件侧嵌入式工作流（推荐搭配使用）**：[Tsaiguohua/mcu-ai-workflow-skills](https://github.com/Tsaiguohua/mcu-ai-workflow-skills)
+- **嘉立创官方客户端驱动 Skill**：[easyeda/easyeda-cli-skill](https://github.com/easyeda/easyeda-cli-skill)（本仓库仅通过安装脚本引导从官方仓库拉取，不包含其源码）
+- 规范思路吸收自社区开源优秀项目（`Keitark/pcba-design-skills`、`daishuge/pcb-skill`、`IxTechCrypto/kicad-skills`、`ChengminLi/AI-PCB-layout`）及 ST 官方应用笔记 **AN2586** / **AN4488**。
 
 ---
 
