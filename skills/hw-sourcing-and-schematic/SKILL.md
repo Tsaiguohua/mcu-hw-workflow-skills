@@ -57,5 +57,5 @@ python <skill-dir>/scripts/diff_netlist.py \
 ```
 
    - **非空与覆盖防线**：若 `pinout-lock.csv` 或导出网表有效连接引脚数为 `0`、或存在预期器件/BOM 器件完全未出现在网表中、或低于 `--min-coverage`，脚本直接返回退出码 `1`；若预期引脚覆盖实际网表不足 30%，触发 `CRITICAL_WARN` 必须说明原因并经工程师确认；
-   - 支持实际网表为 CSV（`Ref,Pin,Net`）、JSON 或常见文本网表格式；存在任何 `MISSING`（漏接）或 `MISMATCH`（错接）即阻断，**必须修复并重跑直到退出码为 `0`**。
+   - **原生适配嘉立创格式**：支持实际网表为 **嘉立创 Protel2 文本网表（`[...]`/`(...)`/`U1-1`）**、**嘉立创嵌套 JSON（`value.nets[].pins[]`）**、CSV（`Ref,Pin,Net`）或 KiCad 网表，无需大模型手工转格式；存在任何 `MISSING`（漏接）或 `MISMATCH`（错接）即阻断，**必须修复并重跑直到退出码为 `0`**。
 3. **双模型交叉审图**：把 `sourcing-lock.csv`、网表比对结果和原理图截屏交给另一独立审图提示检查，消除隐性逻辑问题后再进入 Gate 4。

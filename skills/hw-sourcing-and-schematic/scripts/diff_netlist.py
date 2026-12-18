@@ -3,11 +3,13 @@
 Deterministic pin-by-pin netlist verification script (Gate 3).
 Zero third-party dependencies (Python 3 standard library only).
 
-Includes:
-  - Non-empty checks (fails if expected or actual netlist parses to 0 active pins)
-  - Pin-by-pin diff (MISSING / MISMATCH / EXTRA)
-  - Ref & pin coverage check (--min-coverage)
-  - Optional cross-check against sourcing-lock.csv (--bom) to catch unplaced BOM parts
+Supported actual netlist formats:
+  1. CSV (`Ref,Pin,Net`)
+  2. JSON (flat list, {"nets": {"NET": [...]}}, or EasyEDA nested JSON:
+     {"ok": true, "value": {"nets": [{"net": "+3V3", "pins": [{"designator": "U1", "pinNumber": "1"}]}]}})
+  3. Protel2 text netlist (`[ ... ]` component blocks + `( NET_NAME ... U1-1 ... )` net blocks)
+  4. KiCad S-expression netlist (`(net (code ...) (name ...) (node (ref ...) (pin ...)))`)
+  5. Simple `NET_NAME: U1.1 R1.2` or `NET_NAME: U1-1 R1-2` text
 """
 
 import argparse
@@ -16,7 +18,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 
 def norm_token(s: str) -> str:
@@ -32,7 +34,7 @@ def is_ignored_net(net: str, ignore_prefixes: Tuple[str, ...]) -> bool:
     return any(n.startswith(p) for p in ignore_prefixes)
 
 
-def split_designators(raw: str) -> list:
+def split_designators(raw: str) -> List[str]:
     if not raw:
         return []
     return [p.strip().upper() for p in re.split(r"[\s,;]+", raw.strip()) if p.strip()]
@@ -40,6 +42,22 @@ def split_designators(raw: str) -> list:
 
 def parse_bool(raw: str) -> bool:
     return (raw or "").strip().lower() in {"1", "true", "yes", "y", "dnp", "是", "不贴"}
+
+
+def split_endpoint_str(tok: str) -> Optional[Tuple[str, str]]:
+    t = (tok or "").strip().strip('"').strip("'")
+    if not t:
+        return None
+    if "." in t:
+        ref, pin = t.split(".", 1)
+        if ref and pin:
+            return norm_token(ref), norm_token(pin)
+    if "-" in t:
+        # Split on the rightmost '-' so refs like CN_1-A5 or U1-PA9 parse cleanly
+        ref, pin = t.rsplit("-", 1)
+        if ref and pin:
+            return norm_token(ref), norm_token(pin)
+    return None
 
 
 def load_bom_active_refs(bom_path: Path) -> Set[str]:
@@ -83,58 +101,231 @@ def load_csv_pinmap(path: Path) -> Dict[Tuple[str, str], str]:
     return pinmap
 
 
+def _extract_ref_pin_from_dict(obj: dict) -> Optional[Tuple[str, str]]:
+    low = {str(k).strip().lower(): v for k, v in obj.items()}
+    ref = norm_token(
+        str(
+            low.get("designator")
+            or low.get("ref")
+            or low.get("componentdesignator")
+            or low.get("component")
+            or ""
+        )
+    )
+    pin = norm_token(
+        str(
+            low.get("pinnumber")
+            or low.get("pin")
+            or low.get("number")
+            or low.get("pad")
+            or ""
+        )
+    )
+    if ref and pin:
+        return ref, pin
+    return None
+
+
+def _unwrap_json_payload(data):
+    cur = data
+    for _ in range(5):
+        if isinstance(cur, dict):
+            if "nets" in cur:
+                return cur["nets"]
+            if "value" in cur and isinstance(cur["value"], (dict, list)):
+                cur = cur["value"]
+                continue
+            if "data" in cur and isinstance(cur["data"], (dict, list)):
+                cur = cur["data"]
+                continue
+            if "result" in cur and isinstance(cur["result"], (dict, list)):
+                cur = cur["result"]
+                continue
+        break
+    return cur
+
+
 def load_json_pinmap(path: Path) -> Dict[Tuple[str, str], str]:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    payload = _unwrap_json_payload(raw)
     pinmap: Dict[Tuple[str, str], str] = {}
 
-    if isinstance(data, list):
-        for item in data:
+    if isinstance(payload, list):
+        for item in payload:
             if not isinstance(item, dict):
                 continue
-            low = {str(k).lower(): str(v) for k, v in item.items()}
-            ref = norm_token(low.get("ref") or low.get("designator") or "")
-            pin = norm_token(low.get("pin") or low.get("pad") or "")
-            net = norm_token(low.get("net") or low.get("netname") or "")
-            if ref and pin:
-                pinmap[(ref, pin)] = net
+            low = {str(k).strip().lower(): v for k, v in item.items()}
+            # Case A: nested net object {"net": "+3V3", "pins": [...]}
+            pins_list = (
+                low.get("pins")
+                if isinstance(low.get("pins"), list)
+                else low.get("nodes")
+                if isinstance(low.get("nodes"), list)
+                else low.get("endpoints")
+                if isinstance(low.get("endpoints"), list)
+                else low.get("items")
+                if isinstance(low.get("items"), list)
+                else None
+            )
+            if pins_list is not None:
+                net_name = norm_token(
+                    str(
+                        low.get("net")
+                        or low.get("netname")
+                        or low.get("name")
+                        or low.get("signal")
+                        or ""
+                    )
+                )
+                for ep in pins_list:
+                    if isinstance(ep, str):
+                        parsed = split_endpoint_str(ep)
+                        if parsed:
+                            pinmap[parsed] = net_name
+                    elif isinstance(ep, dict):
+                        parsed = _extract_ref_pin_from_dict(ep)
+                        if parsed:
+                            pinmap[parsed] = net_name
+                continue
+
+            # Case B: flat pin row {"ref": "U1", "pin": "1", "net": "+3V3"}
+            parsed = _extract_ref_pin_from_dict(item)
+            net_name = norm_token(
+                str(
+                    low.get("net")
+                    or low.get("netname")
+                    or low.get("name")
+                    or low.get("signal")
+                    or ""
+                )
+            )
+            if parsed:
+                pinmap[parsed] = net_name
         return pinmap
 
-    if isinstance(data, dict):
-        nets_obj = data.get("nets") if isinstance(data.get("nets"), dict) else data
-        for net_name, endpoints in nets_obj.items():
+    if isinstance(payload, dict):
+        for net_name, endpoints in payload.items():
             net_up = norm_token(str(net_name))
             if isinstance(endpoints, list):
                 for ep in endpoints:
-                    if isinstance(ep, str) and "." in ep:
-                        ref, pin = ep.split(".", 1)
-                        pinmap[(norm_token(ref), norm_token(pin))] = net_up
+                    if isinstance(ep, str):
+                        parsed = split_endpoint_str(ep)
+                        if parsed:
+                            pinmap[parsed] = net_up
                     elif isinstance(ep, dict):
-                        low = {str(k).lower(): str(v) for k, v in ep.items()}
-                        ref = norm_token(low.get("ref") or low.get("designator") or "")
-                        pin = norm_token(low.get("pin") or low.get("pad") or "")
-                        if ref and pin:
-                            pinmap[(ref, pin)] = net_up
+                        parsed = _extract_ref_pin_from_dict(ep)
+                        if parsed:
+                            pinmap[parsed] = net_up
         return pinmap
 
     raise ValueError(f"Unsupported JSON netlist format in {path}")
 
 
+def _parse_protel2_pinmap(text: str) -> Dict[Tuple[str, str], str]:
+    """
+    Parse Protel2 / EasyEDA Pro Protel netlist:
+      [ ... component block ... ]   <- ignored safely
+      (
+      NET_NAME
+      U1-1
+      R1-2
+      )
+    """
+    pinmap: Dict[Tuple[str, str], str] = {}
+    in_comp = False
+    in_net = False
+    current_net: Optional[str] = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if in_comp:
+            if line == "]" or line.endswith("]"):
+                in_comp = False
+            continue
+
+        if not in_net:
+            if line.startswith("["):
+                if not (len(line) > 1 and line.endswith("]")):
+                    in_comp = True
+                continue
+            if line.startswith("("):
+                in_net = True
+                current_net = None
+                rest = line[1:].strip()
+                if rest:
+                    if rest.endswith(")"):
+                        rest = rest[:-1].strip()
+                        tokens = rest.split()
+                        if tokens:
+                            current_net = norm_token(tokens[0])
+                            for tok in tokens[1:]:
+                                parsed = split_endpoint_str(tok)
+                                if parsed:
+                                    pinmap[parsed] = current_net
+                        in_net = False
+                        current_net = None
+                    else:
+                        tokens = rest.split()
+                        if tokens:
+                            current_net = norm_token(tokens[0])
+                            for tok in tokens[1:]:
+                                parsed = split_endpoint_str(tok)
+                                if parsed:
+                                    pinmap[parsed] = current_net
+                continue
+        else:
+            closing = line.endswith(")")
+            body = line[:-1].strip() if closing else line
+            if body:
+                if current_net is None:
+                    tokens = body.split()
+                    current_net = norm_token(tokens[0])
+                    for tok in tokens[1:]:
+                        parsed = split_endpoint_str(tok)
+                        if parsed:
+                            pinmap[parsed] = current_net
+                else:
+                    # First whitespace token in Protel2 net entry is Ref-Pin (remaining text if any is comment/pin name)
+                    first_tok = body.split()[0]
+                    parsed = split_endpoint_str(first_tok)
+                    if parsed:
+                        pinmap[parsed] = current_net
+            if closing:
+                in_net = False
+                current_net = None
+
+    return pinmap
+
+
 def load_text_pinmap(path: Path) -> Dict[Tuple[str, str], str]:
-    """Parse simple `NET_NAME: U1.1 R1.2` or `(net ... (node (ref U1) (pin 1)))` text."""
+    """Parse KiCad S-expression, Protel2 netlist, or `NET: REF.PIN` text."""
     text = path.read_text(encoding="utf-8-sig")
     pinmap: Dict[Tuple[str, str], str] = {}
 
+    # 1. KiCad S-expression style
     if "(net " in text and "(node " in text:
         net_blocks = re.split(r"\(net\s+\(code\s+[^)]+\)\s+\(name\s+\"?([^\"\)]+)\"?", text)
         if len(net_blocks) > 1:
             for i in range(1, len(net_blocks), 2):
                 net_name = norm_token(net_blocks[i])
                 block = net_blocks[i + 1]
-                for m in re.finditer(r"\(node\s+\(ref\s+\"?([^\s\"\)]+)\"?\)\s+\(pin\s+\"?([^\s\"\)]+)\"?", block):
+                for m in re.finditer(
+                    r"\(node\s+\(ref\s+\"?([^\s\"\)]+)\"?\)\s+\(pin\s+\"?([^\s\"\)]+)\"?", block
+                ):
                     pinmap[(norm_token(m.group(1)), norm_token(m.group(2)))] = net_name
             if pinmap:
                 return pinmap
 
+    # 2. Protel2 / EasyEDA Pro Protel netlist
+    if re.search(r"(?m)^\s*[\[\(]", text):
+        protel_map = _parse_protel2_pinmap(text)
+        if protel_map:
+            return protel_map
+
+    # 3. Fallback: `NET: U1.1, R1.2` or `NET: U1-1, R1-2` per line
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or ":" not in line:
@@ -142,10 +333,9 @@ def load_text_pinmap(path: Path) -> Dict[Tuple[str, str], str]:
         net_part, rhs = line.split(":", 1)
         net_name = norm_token(net_part)
         for tok in re.split(r"[\s,;]+", rhs.strip()):
-            if "." in tok:
-                ref, pin = tok.split(".", 1)
-                if ref and pin:
-                    pinmap[(norm_token(ref), norm_token(pin))] = net_name
+            parsed = split_endpoint_str(tok)
+            if parsed:
+                pinmap[parsed] = net_name
     return pinmap
 
 
@@ -165,7 +355,7 @@ def diff_pinmaps(
     strict_extra: bool,
     min_coverage: float,
     strict_warnings: bool,
-    bom_refs: Set[str] = None,
+    bom_refs: Optional[Set[str]] = None,
 ):
     errors = []
     critical_warnings = []
@@ -218,7 +408,6 @@ def diff_pinmaps(
         elif key not in exp_active:
             extra.append({"ref": key[0], "pin": key[1], "actual_net": act_active[key]})
 
-    # Pin coverage check relative to actual exported netlist
     actual_coverage_pct = round((matched / len(act_active)) * 100, 2) if act_active else 0.0
     if act_active and min_coverage > 0 and actual_coverage_pct < min_coverage:
         errors.append(
@@ -229,8 +418,6 @@ def diff_pinmaps(
             f"Low pin coverage: expected pinout covers only {actual_coverage_pct}% ({matched}/{len(act_active)}) of actual netlist pins. Ensure unverified pins were intentionally left out."
         )
 
-    bom_missing_in_netlist = []
-    netlist_missing_in_bom = []
     if bom_refs is not None:
         if not bom_refs:
             errors.append("Non-empty check failed: BOM contains 0 active (non-DNP) designators.")
@@ -280,8 +467,16 @@ def main() -> int:
         description="Diff Gate 1 frozen pinout-lock.csv against exported netlist (Gate 3)."
     )
     parser.add_argument("--expected", required=True, help="Path to pinout-lock.csv (Ref,Pin,Net)")
-    parser.add_argument("--actual", required=True, help="Path to exported netlist (.csv/.json/.net/.txt)")
-    parser.add_argument("--bom", default="", help="Optional path to sourcing-lock.csv for component coverage cross-check")
+    parser.add_argument(
+        "--actual",
+        required=True,
+        help="Path to exported netlist (.csv/.json/Protel2 .net/.txt)",
+    )
+    parser.add_argument(
+        "--bom",
+        default="",
+        help="Optional path to sourcing-lock.csv for component coverage cross-check",
+    )
     parser.add_argument(
         "--min-coverage",
         type=float,
