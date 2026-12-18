@@ -13,9 +13,10 @@
 1. **4 层整层铺地降维**：优先采用嘉立创 4 层板（`Top 信号 / In1 整层 GND / In2 电源 / Bottom 信号`），用完整地平面解决 2 层板回流绕死结的难题，大幅提升自动布线成功率与抗干扰能力。
 2. **结构化强制账本**：Gate 1~4 强制产出 `pinout-lock.csv`、`sourcing-lock.csv`、`layout-review.md`，不准 AI 一句“已检查没问题”糊弄过关。
 3. **确定性 Python 脚本硬验错（Harness）**：
-   - `check_bom.py`：自动抓出重复位号、缺封装、缺/假立创 `Cxxxxx` 号、电容耐压不足 1.5 倍余量、6.3V 电容误用 5V 轨、同参数阻容混用多个料号白交贴片费；
-   - `diff_netlist.py`：自动拿你的固件引脚表 `pinout-lock.csv` 与嘉立创导出网表逐脚比对，0 容忍揪出漏接、错接、多接。
+   - `check_bom.py`：除检查重复位号、缺封装、耐压越界与同值阻容未合并外，强制做**非空检查**、**`Qty` 与位号个数核对**，并区分 **`ERROR`（硬阻断）** 与 **`CRITICAL_WARN`（关键警告放行条件）**；同时明确**料号真实性与实时库存必须经嘉立创实际器件库核对（`SourceVerified=Yes`）**；
+   - `diff_netlist.py`：强制做**非空检查（防空网表假 PASS）**、**器件与引脚覆盖范围检查（支持 `--bom` 联查防漏放元件）** 以及与 `pinout-lock.csv` 的逐脚比对。
 4. **AI 功能岛自动布局 + 算法自动布线 + 截屏看图复核**：
+   - 优先 4 层板整层铺地降维；同时针对 **≤ 10×10cm 简单 2 层小板** 单独提供《2 层小板专项规范》（底层地连续性、电源与关键线先布锁定、换层 `≤2mm` 伴随回流地孔、布不通时 6 步调整与切 4 层止损策略）；
    - AI 负责按量化几何规则做「功能岛」布局与铺地；
    - 复杂绕线交给专业无碰撞引擎 **FreeRouting（DSN/SES）** 或嘉立创内置多规则自动布线，避免大模型盲猜走线坐标；
    - 跑通 DRC=0、飞线=0 后，通过 `easyeda-cli` 截取 2D/3D 图做多模态视觉检查，再输出小白也能照着点选的《嘉立创下单参数确认单》。
@@ -56,9 +57,10 @@ mcu-hw-workflow-skills/
     │   └── scripts/
     │       ├── check_bom.py                     # 零依赖 BOM 校验脚本（位号/封装/C号/耐压降额/SMT换料警告）
     │       └── diff_netlist.py                  # 零依赖网表逐脚比对脚本（CSV/JSON/文本网表 vs pinout-lock.csv）
-    ├── hw-4layer-pcb-rules/                     # Gate 4：4 层整层铺地 + 自动布局布线闭环 + 量化布线规则
+    ├── hw-4layer-pcb-rules/                     # Gate 4：2~4 层全自动布局布线闭环（4层规则不动 + 2层小板专项）
     │   ├── SKILL.md
     │   └── references/
+    │       ├── 2layer-small-board-guidelines.md # ≤10×10cm 简单2层板（底层地连续/关键线先布/换层回流/布不通调整）
     │       ├── jlc-2-4layer-rules.md            # 免费打样约束、JLC04161H-7628/3313 叠层与安全 DRC 参数
     │       └── routing-guidelines.md            # 功能岛几何红线、过孔载流并联数表、USB/SPI/CAN/485/ADC 规则
     └── pcb-revision-release/                    # Gate 5：投板前终检、生产文件打包与嘉立创下单参数确认单
@@ -111,13 +113,15 @@ chmod +x install.sh
 ## 独立校验脚本用法（Harness）
 
 ```bash
-# 1. Gate 2 / Gate 5：校验 sourcing-lock.csv（支持 --json 输出）
-python skills/hw-sourcing-and-schematic/scripts/check_bom.py path/to/sourcing-lock.csv
+# 1. Gate 2 / Gate 5：校验 sourcing-lock.csv（支持 --strict --require-verified 与 --json）
+python skills/hw-sourcing-and-schematic/scripts/check_bom.py path/to/sourcing-lock.csv --strict --require-verified
 
-# 2. Gate 3：逐脚比对冻结引脚表与导出网表（支持 .csv / .json / .net / .txt）
+# 2. Gate 3：非空、覆盖范围及逐脚比对（可联合 --bom 查漏放器件）
 python skills/hw-sourcing-and-schematic/scripts/diff_netlist.py \
   --expected path/to/pinout-lock.csv \
-  --actual path/to/exported_netlist.csv
+  --actual path/to/exported_netlist.csv \
+  --bom path/to/sourcing-lock.csv \
+  --min-coverage 80
 ```
 
 ---

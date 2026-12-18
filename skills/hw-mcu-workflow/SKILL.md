@@ -36,9 +36,9 @@ description: 编排 1~4 层板单片机硬件“全 AI 零外包闭环”开发�
 | 门禁 | 阶段 | 协同技能 | 强制账本与脚本验收（Gate Criteria） |
 | :--- | :--- | :--- | :--- |
 | **Gate 1** | 架构、电源树与引脚表冻结 | `product-requirement-organizer`<br>`schematic-interface-analyzer`<br>`mcu-datasheet-extractor` | 产出系统框图、电源树（含峰值电流估算）、冻结引脚表 `pinout-lock.csv`（列：`Ref,Pin,Net`）、模式 A 去重清单与《白话确认单》；**工程师确认后才进入 Gate 2** |
-| **Gate 2** | 选型、降额与子电路复核 | `hw-sourcing-and-schematic` | 产出完整 `sourcing-lock.csv`，运行 **`check_bom.py` 退出码必须为 `0`**（无缺封装、无缺/假 `C` 号、无重复位号、耐压余量达标）；LDO/Buck 与 MOS 选型符合量化阈值 |
-| **Gate 3** | 原理图绘制、网表脚本比对与交叉审图 | `hw-sourcing-and-schematic`<br>`easyeda-cli` | 嘉立创 EDA 分页原理图 100% 绑定真实封装与料号；ERC 致命错误 = `0`；导出网表与 `pinout-lock.csv` 运行 **`diff_netlist.py` 退出码必须为 `0`**（`0` 漏接、`0` 错接）；执行**双模型交叉审图** |
-| **Gate 4** | 4 层铺地、自动布局布线与视觉验收 | `hw-4layer-pcb-rules`<br>`easyeda-cli` | 采用 4 层标准叠层 + 整层 GND 降维；功能岛自动布局 + FreeRouting/内置自动布线；循环自修复至 **DRC = `0`、未连飞线 = `0`**；截屏 2D/3D 图多模态视觉复核并落盘 `layout-review.md` |
+| **Gate 2** | 选型、降额与子电路复核 | `hw-sourcing-and-schematic` | 产出完整 `sourcing-lock.csv`（含 `SourceVerified` 真实库核实标记），运行 **`check_bom.py` 退出码为 `0`**（非空、无重复、无缺封装/假 `C` 号、耐压达标）；所有 `CRITICAL_WARN` 必须列清理由并由工程师批准放行 |
+| **Gate 3** | 原理图绘制、网表脚本比对与交叉审图 | `hw-sourcing-and-schematic`<br>`easyeda-cli` | 嘉立创 EDA 分页原理图 100% 绑定真实封装与料号；ERC 致命错误 = `0`；导出网表联合 `--bom` 运行 **`diff_netlist.py` 退出码为 `0`**（非空、BOM 器件全覆盖、`0` 漏接、`0` 错接）；执行**双模型交叉审图** |
+| **Gate 4** | 2~4 层铺地、自动布局布线与视觉验收 | `hw-4layer-pcb-rules`<br>`easyeda-cli` | 4 层整层 GND（或 ≤10×10cm 2 层小板防碎地规则）；功能岛自动布局 + FreeRouting/内置自动布线；循环自修复至 **DRC = `0`、未连飞线 = `0`**；截屏 2D/3D 视觉复核并落盘 `layout-review.md` |
 | **Gate 5** | 投板打样 / SMT 发布放行 | `pcb-revision-release`<br>`easyeda-cli` | 原理图与 PCB 完全同步；再次通过 `check_bom.py` 与 `layout-review.md` 核对；导出制造四件套 + `CHANGELOG.md` + **《嘉立创下单参数确认单》** |
 
 ---
@@ -50,8 +50,8 @@ description: 编排 1~4 层板单片机硬件“全 AI 零外包闭环”开发�
 ```markdown
 ### 本阶段白话红线自检单（Gate X）
 1. **会不会烧芯片 / 电源够不够**：[例如：总功耗约 320mA，选用 3A 同步 Buck + 1A LDO，余量 > 3 倍；5V/3.3V IO 已核对无超压倒灌]
-2. **有没有和你的软件引脚冲突**：[例如：已用 diff_netlist.py 与你的代码引脚表比对，48 个引脚 0 错接、0 漏接]
-3. **有没有漏封装或假料号**：[例如：已跑 check_bom.py，38 颗料 100% 有真实封装和 Cxxxxx 编号，基础库 32 颗]
+2. **有没有和你的软件引脚冲突**：[例如：已用 diff_netlist.py 联合 BOM 核对，网表非空且覆盖率 100%，48 个引脚 0 错接、0 漏接]
+3. **有没有漏封装、假料号或未放行警告**：[例如：check_bom.py 退出码 0，38 颗料均已在实际嘉立创器件库核实封装与库存（SourceVerified=Yes），关键警告 0 条（或列出 X 条待你批准放行）]
 4. **上电能不能正常下载和启动**：[例如：SWD 4线+NRST 已引出，BOOT0 已 10k 下拉，F407 两颗 VCAP 2.2uF 已接]
 5. **PCB 走线与 3D 实物有没有明显坑**：[例如：4 层整层 GND、DRC=0、飞线=0；3D 截屏检查 Type-C 伸出板边正常、无元件碰撞]
 6. **需要你拍板的唯一事项**：[明确列出需要用户回答的 1~2 个问题，或写“本门禁无阻塞，回复确认即可进入下一阶段”]
